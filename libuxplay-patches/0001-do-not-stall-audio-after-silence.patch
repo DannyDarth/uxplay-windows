@@ -1,0 +1,72 @@
+diff --git a/lib/raop_buffer.c b/lib/raop_buffer.c
+index 45a3e4c..04bc542 100644
+--- a/lib/raop_buffer.c
++++ b/lib/raop_buffer.c
+@@ -172,8 +172,12 @@ raop_buffer_enqueue(raop_buffer_t *raop_buffer, unsigned char *data, unsigned sh
+     if (datalen < 12 || datalen > RAOP_PACKET_LEN) {
+         return -1;
+     }
+-    /* before time is synchronized, some empty data packets are sent */
+-    if (datalen == 12 || (datalen == 16 && !memcmp(&data[12], empty_packet_marker, 4))) {
++    /* "No data" packets are sent before time is synchronized, and also whenever the client is silent.
++     * They use up sequence numbers, so once data has arrived they must be recorded as received:
++     * otherwise dequeueing stalls on the missing seqnum (and resends of it, which are also "no data"
++     * packets, never fill the gap) until the whole buffer is full, delaying audio by nearly 3 secs */
++    bool no_data = (datalen == 12 || (datalen == 16 && !memcmp(&data[12], empty_packet_marker, 4)));
++    if (no_data && raop_buffer->is_empty) {
+         return 0;
+     }
+     int payload_size = datalen - 12;
+@@ -208,10 +212,16 @@ raop_buffer_enqueue(raop_buffer_t *raop_buffer, unsigned char *data, unsigned sh
+     entry->rtp_timestamp = byteutils_get_int_be(data, 4);
+     entry->filled = 1;
+ 
+-    entry->payload_data = malloc(payload_size);
+-    int decrypt_ret = raop_buffer_decrypt(raop_buffer, data, entry->payload_data, payload_size, &entry->payload_size);
+-    assert(decrypt_ret >= 0);
+-    assert((int) entry->payload_size <= payload_size);
++    if (no_data) {
++        /* a filled entry without payload is skipped when dequeueing */
++        entry->payload_data = NULL;
++        entry->payload_size = 0;
++    } else {
++        entry->payload_data = malloc(payload_size);
++        int decrypt_ret = raop_buffer_decrypt(raop_buffer, data, entry->payload_data, payload_size, &entry->payload_size);
++        assert(decrypt_ret >= 0);
++        assert((int) entry->payload_size <= payload_size);
++    }
+ 
+     /* Update the raop_buffer seqnums */
+     if (raop_buffer->is_empty) {
+@@ -229,6 +239,16 @@ void *
+ raop_buffer_dequeue(raop_buffer_t *raop_buffer, unsigned int *length, uint32_t *rtp_timestamp, unsigned short *seqnum, int no_resend) {
+     assert(raop_buffer);
+ 
++    /* Skip "no data" entries, which only hold the place of their sequence number */
++    while (!raop_buffer->is_empty && seqnum_cmp(raop_buffer->last_seqnum, raop_buffer->first_seqnum) >= 0) {
++        raop_buffer_entry_t *no_data_entry = &raop_buffer->entries[raop_buffer->first_seqnum % RAOP_BUFFER_LENGTH];
++        if (!no_data_entry->filled || no_data_entry->payload_data) {
++            break;
++        }
++        no_data_entry->filled = 0;
++        raop_buffer->first_seqnum += 1;
++    }
++
+     /* Calculate number of entries in the current buffer */
+     short entry_count = seqnum_cmp(raop_buffer->last_seqnum, raop_buffer->first_seqnum)+1;
+ 
+diff --git a/lib/raop_rtp.c b/lib/raop_rtp.c
+index 64eb7fb..ad87d81 100644
+--- a/lib/raop_rtp.c
++++ b/lib/raop_rtp.c
+@@ -591,6 +591,10 @@ raop_rtp_thread_udp(void *arg)
+             if (packetlen == 12 ||(packetlen == 16 && memcmp(packet + 12, no_data_marker, 4) == 0)) {
+                 /* this is a "no data" packet */
+ 	        /* the first such packet could be used to provide the initial rtptime and seqnum formerly given in the RECORD request */
++                /* later ones must be recorded, so that dequeueing does not wait for their sequence numbers */
++                if (raop_rtp->initial_sync) {
++                    raop_buffer_enqueue(raop_rtp->buffer, packet, packetlen, 1);
++                }
+                 continue;
+             }
+ 	    

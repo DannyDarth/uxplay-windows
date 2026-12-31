@@ -248,7 +248,29 @@ function Ensure-BonjourSdk {
         -Architecture $Architecture
 }
 
+function Apply-LibuxplayPatches {
+    # Fixes to the libuxplay submodule that are not in its own repository yet.
+    $submodule = Join-Path $projectRoot "libuxplay"
+    $patches = Get-ChildItem `
+        -LiteralPath (Join-Path $projectRoot "libuxplay-patches") `
+        -Filter "*.patch" |
+        Sort-Object Name
+    foreach ($patch in $patches) {
+        # cmd.exe hides the output of the check, which fails on a clean checkout.
+        cmd.exe /d /c "git -C `"$submodule`" apply --reverse --check `"$($patch.FullName)`" >nul 2>&1"
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host "Already applied: $($patch.Name)"
+            continue
+        }
+        Invoke-Native `
+            -FilePath "git" `
+            -Arguments @("-C", $submodule, "apply", $patch.FullName)
+        Write-Host "Applied: $($patch.Name)"
+    }
+}
+
 function Build-Application {
+    Apply-LibuxplayPatches
     $beaconPython = Get-BeaconPython
     Set-BuildEnvironment
     Assert-BuildTools
