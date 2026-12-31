@@ -68,9 +68,10 @@ static BOOL CALLBACK findVideoWindowProc(HWND hwnd, LPARAM lParam) {
     return FALSE;
 }
 
-// Enlarge (or shrink) the video window to fit its monitor, and center it.
+// Enlarge (or shrink) the video window to fit its monitor, center it, and
+// optionally maximize it with that size to restore down to.
 // Returns false when the window is not in a state to be resized.
-static bool fitVideoWindowToScreen(HWND hwnd) {
+static bool fitVideoWindowToScreen(HWND hwnd, bool maximize) {
     // Leave fullscreen, maximized and minimized windows alone.
     const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
     if ((style & WS_CAPTION) != WS_CAPTION || IsZoomed(hwnd) || IsIconic(hwnd)) return false;
@@ -116,12 +117,20 @@ static bool fitVideoWindowToScreen(HWND hwnd) {
     qInfo("Resizing the video window: usable screen %dx%d, new outer size %dx%d.",
           workWidth, workHeight, width, height);
 
-    // The window belongs to a GStreamer thread, so do not wait for it.
-    const BOOL accepted = SetWindowPos(hwnd, nullptr,
-                 work.left + (workWidth - (width - hiddenWidth)) / 2 - hiddenLeft,
-                 work.top + (workHeight - (height - hiddenHeight)) / 2 - hiddenTop,
-                 width, height,
-                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    // Placement coordinates are relative to the work area, not the screen. This
+    // sets the size to restore down to and the maximized state in one step, and
+    // does not wait for the GStreamer thread that owns the window.
+    WINDOWPLACEMENT placement = {};
+    placement.length = sizeof(placement);
+    placement.flags = WPF_ASYNCWINDOWPLACEMENT;
+    placement.showCmd = maximize ? SW_SHOWMAXIMIZED : SW_SHOWNOACTIVATE;
+    placement.rcNormalPosition.left =
+        monitor.rcMonitor.left + (workWidth - (width - hiddenWidth)) / 2 - hiddenLeft;
+    placement.rcNormalPosition.top =
+        monitor.rcMonitor.top + (workHeight - (height - hiddenHeight)) / 2 - hiddenTop;
+    placement.rcNormalPosition.right = placement.rcNormalPosition.left + width;
+    placement.rcNormalPosition.bottom = placement.rcNormalPosition.top + height;
+    const BOOL accepted = SetWindowPlacement(hwnd, &placement);
     if (!accepted) {
         qWarning("Unable to resize the video window (Windows error %lu).",
                  GetLastError());
@@ -271,14 +280,14 @@ void MainWindow::setupUI() {
             this, &MainWindow::toggleAutostart);
     layout->addWidget(m_autostartCheckbox);
 
-    // Force Fullscreen Checkbox
-    m_fullscreenCheckbox = new QCheckBox("Open in fullscreen (Alt+Enter to exit)", this);
-    m_fullscreenCheckbox->setChecked(
-        settings.value("open_fullscreen", true).toBool()
+    // Open maximized checkbox
+    m_maximizeCheckbox = new QCheckBox("Open maximized", this);
+    m_maximizeCheckbox->setChecked(
+        settings.value("open_maximized", true).toBool()
     );
-    connect(m_fullscreenCheckbox, &QCheckBox::toggled, this,
-            &MainWindow::toggleForceFullscreen);
-    layout->addWidget(m_fullscreenCheckbox);
+    connect(m_maximizeCheckbox, &QCheckBox::toggled, this,
+            &MainWindow::toggleOpenMaximized);
+    layout->addWidget(m_maximizeCheckbox);
 
     m_lowLatencyCheckbox = new QCheckBox("Reduce sound delay", this);
     m_lowLatencyCheckbox->setChecked(
@@ -472,13 +481,13 @@ void MainWindow::toggleBle(bool checked) {
                         QSystemTrayIcon::Information, 3000);
 }
 
-void MainWindow::toggleForceFullscreen(bool checked) {
+void MainWindow::toggleOpenMaximized(bool checked) {
     QSettings settings;
-    if (settings.value("open_fullscreen", true).toBool() == checked) {
+    if (settings.value("open_maximized", true).toBool() == checked) {
         return;
     }
 
-    settings.setValue("open_fullscreen", checked);
+    settings.setValue("open_maximized", checked);
     m_tray->showMessage("uxplay-windows", "Please restart the uxplay-windows to apply changes.\n(Right-click the Tray Icon)", 
                         QSystemTrayIcon::Information, 3000);
 }
@@ -497,28 +506,14 @@ void MainWindow::onRendererChanged(int /*index*/) {
                         QSystemTrayIcon::Information, 3000);
 }
 
-void MainWindow::applyRendererAndFullscreenArgs(QStringList &args) {
-    while (true) {
-        int idx = args.indexOf("-fs");
-        if (idx < 0) break;
-        args.removeAt(idx);
-    }
-    const bool fullscreen =
-        m_fullscreenCheckbox && m_fullscreenCheckbox->isChecked();
-
+void MainWindow::applyRendererArgs(QStringList &args) {
     QString mode = "auto";
     if (m_rendererCombo) {
         mode = m_rendererCombo->currentData().toString();
     }
 
     if (mode == "auto") {
-        // Fullscreen needs a Direct3D sink. Respect one chosen in the file.
-        if (!fullscreen) return;
-        if (args.contains("-vs")) {
-            args << "-fs";
-            return;
-        }
-        mode = "d3d12";
+        return;
     }
 
     // An explicitly selected GUI renderer overrides any -vs option from the
@@ -536,9 +531,8 @@ void MainWindow::applyRendererAndFullscreenArgs(QStringList &args) {
 
     if (mode == "d3d11") {
         args << "-vs" << "d3d11videosink";
-        if (fullscreen) args << "-fs";
     } else if (mode == "d3d12") {
-        args << "-vs" << (fullscreen ? kFullscreenD3D12Sink : "d3d12videosink");
+        args << "-vs" << "d3d12videosink";
     } else if (mode == "audio-only") {
         args << "-vs" << "0";
     }
@@ -573,7 +567,7 @@ void MainWindow::startServer() {
         }
     }
 
-    applyRendererAndFullscreenArgs(args);
+    applyRendererArgs(args);
     applyAudioArgs(args);
     qInfo().noquote() << "[arguments] Using:" << args.join(' ');
 
@@ -667,7 +661,9 @@ void MainWindow::onAirplayStarted() {
                 return;
             }
             // A fullscreen window is fitted once it returns to being a window.
-            fitted = fitVideoWindowToScreen(current);
+            const bool maximize =
+                m_maximizeCheckbox && m_maximizeCheckbox->isChecked();
+            fitted = fitVideoWindowToScreen(current, maximize);
             if (fitted) {
                 qInfo("Fitted the video window to the screen (was %ldx%ld).",
                       client.right, client.bottom);

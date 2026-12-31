@@ -10,7 +10,3 @@
 inline constexpr char kLowLatencyAudioSink[] =
     "queue leaky=downstream max-size-buffers=8 max-size-bytes=0 max-size-time=0"
     " ! wasapisink buffer-time=40000 latency-time=10000";
-
-// UxPlay's own -fs option leaves no way back to a window, so set both options.
-inline constexpr char kFullscreenD3D12Sink[] =
-    "d3d12videosink fullscreen-on-alt-enter=true fullscreen=true";

@@ -154,7 +154,7 @@ static int runRuntimeSelfTest(const QString &appPath) {
         }
     }
 
-    for (const char *sink : {kLowLatencyAudioSink, kFullscreenD3D12Sink}) {
+    for (const char *sink : {kLowLatencyAudioSink}) {
         GError *error = nullptr;
         GstElement *element = gst_parse_bin_from_description(sink, FALSE, &error);
         if (error || !element) {

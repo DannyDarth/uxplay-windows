@@ -44,7 +44,7 @@ private slots:
     void onAirplayStopped();
     void onAirplayError(const QString &message);
     void toggleBle(bool checked); // bluetooth
-    void toggleForceFullscreen(bool checked);
+    void toggleOpenMaximized(bool checked);
     void onRendererChanged(int index);
 
 
@@ -59,7 +59,7 @@ private:
     void startBluetoothBeacon(const QString &path);
     void stopBluetoothBeacon();
     void forwardBluetoothOutput(bool finished = false);
-    void applyRendererAndFullscreenArgs(QStringList &args);
+    void applyRendererArgs(QStringList &args);
     void applyAudioArgs(QStringList &args);
 
     QProcess *m_beacon = nullptr;
@@ -79,7 +79,7 @@ private:
     void setAutostart(bool enabled);
 
     QCheckBox *m_bleCheckbox = nullptr;
-    QCheckBox *m_fullscreenCheckbox = nullptr;
+    QCheckBox *m_maximizeCheckbox = nullptr;
     QCheckBox *m_lowLatencyCheckbox = nullptr;
     QComboBox *m_rendererCombo = nullptr;
     QSystemTrayIcon *m_tray = nullptr;
