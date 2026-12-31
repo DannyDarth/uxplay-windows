@@ -33,6 +33,7 @@ target_link_libraries(uxplay-windows PRIVATE
     Qt6::Network
     Qt6::Widgets
     uxplay
+    dwmapi
 )
 
 target_compile_definitions(uxplay-windows PRIVATE

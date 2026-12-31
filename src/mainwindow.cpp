@@ -4,6 +4,7 @@
 #include "mdns_responder.hpp"
 #include "updater.h"
 #include <windows.h>
+#include <dwmapi.h>
 #include <winsvc.h>
 #include <io.h>
 
@@ -35,7 +36,7 @@
 
 // Share of the monitor's work area (the screen minus the taskbar) that a newly
 // opened video window may fill. The video's aspect ratio is always preserved.
-static constexpr double kInitialWindowFill = 0.90;
+static constexpr double kInitialWindowFill = 1.0;
 
 static const wchar_t kVideoWindowTitle[] =
     L"AirPlay Video Stream (ALT+ENTER for Fullscreen)";
@@ -87,8 +88,22 @@ static void fitVideoWindowToScreen(HWND hwnd) {
     const int frameWidth = (window.right - window.left) - client.right;
     const int frameHeight = (window.bottom - window.top) - client.bottom;
 
-    const double scaleX = (workWidth * kInitialWindowFill - frameWidth) / client.right;
-    const double scaleY = (workHeight * kInitialWindowFill - frameHeight) / client.bottom;
+    // Windows 10 and 11 surround windows with invisible resize borders. Let those
+    // hang over the edge, so that the visible window reaches the screen's edges.
+    RECT visible = window;
+    if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS,
+                                     &visible, sizeof(visible)))) {
+        visible = window;
+    }
+    const int hiddenLeft = visible.left - window.left;
+    const int hiddenTop = visible.top - window.top;
+    const int hiddenWidth = hiddenLeft + window.right - visible.right;
+    const int hiddenHeight = hiddenTop + window.bottom - visible.bottom;
+
+    const double scaleX = (workWidth * kInitialWindowFill + hiddenWidth - frameWidth)
+        / client.right;
+    const double scaleY = (workHeight * kInitialWindowFill + hiddenHeight - frameHeight)
+        / client.bottom;
     const double scale = scaleX < scaleY ? scaleX : scaleY;
     if (scale <= 0) return;
 
@@ -100,8 +115,8 @@ static void fitVideoWindowToScreen(HWND hwnd) {
 
     // The window belongs to a GStreamer thread, so do not wait for it.
     const BOOL accepted = SetWindowPos(hwnd, nullptr,
-                 work.left + (workWidth - width) / 2,
-                 work.top + (workHeight - height) / 2,
+                 work.left + (workWidth - (width - hiddenWidth)) / 2 - hiddenLeft,
+                 work.top + (workHeight - (height - hiddenHeight)) / 2 - hiddenTop,
                  width, height,
                  SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
     if (!accepted) {
