@@ -30,30 +30,74 @@
 #include <QVBoxLayout>
 #include <QTextStream>
 
-struct RenameData {
-    DWORD pid;
-    QString newTitle;
+// Share of the monitor's work area (the screen minus the taskbar) that a newly
+// opened video window may fill. The video's aspect ratio is always preserved.
+static constexpr double kInitialWindowFill = 0.90;
+
+static const wchar_t kVideoWindowTitle[] =
+    L"AirPlay Video Stream (ALT+ENTER for Fullscreen)";
+
+struct VideoWindowSearch {
+    DWORD pid = 0;
+    HWND hwnd = nullptr;
+    bool hasDefaultTitle = false;
 };
 
 // Callback method that Windows calls for every opened window
-BOOL CALLBACK EnumWindowsProcRename(HWND hwnd, LPARAM lParam) {
-    RenameData *data = reinterpret_cast<RenameData*>(lParam);
-    DWORD windowPid;
-    GetWindowThreadProcessId(hwnd, &windowPid);
+static BOOL CALLBACK findVideoWindowProc(HWND hwnd, LPARAM lParam) {
+    auto *search = reinterpret_cast<VideoWindowSearch *>(lParam);
 
-    if (windowPid == data->pid) {
-        char windowTitle[512];
-        if (GetWindowTextA(hwnd, windowTitle, sizeof(windowTitle))) {
-            QString title = QString::fromLocal8Bit(windowTitle);
-            
-            if (title.contains("Direct") && title.contains("enderer")) {
-                qInfo("Found renderer window; updating its title.");
-                SetWindowTextW(hwnd, reinterpret_cast<const wchar_t*>(data->newTitle.utf16()));
-                return FALSE;
-            }
-        }
+    DWORD windowPid = 0;
+    GetWindowThreadProcessId(hwnd, &windowPid);
+    if (windowPid != search->pid || !IsWindowVisible(hwnd)) return TRUE;
+
+    wchar_t title[512] = {};
+    if (!GetWindowTextW(hwnd, title, 512)) return TRUE;
+
+    const bool defaultTitle = wcsstr(title, L"Direct") && wcsstr(title, L"enderer");
+    if (!defaultTitle && wcscmp(title, kVideoWindowTitle) != 0) return TRUE;
+
+    search->hwnd = hwnd;
+    search->hasDefaultTitle = defaultTitle;
+    return FALSE;
+}
+
+// Enlarge (or shrink) the video window to fit its monitor, and center it.
+static void fitVideoWindowToScreen(HWND hwnd) {
+    // Leave fullscreen, maximized and minimized windows alone.
+    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    if ((style & WS_CAPTION) != WS_CAPTION || IsZoomed(hwnd) || IsIconic(hwnd)) return;
+
+    RECT client = {};
+    RECT window = {};
+    MONITORINFO monitor = {};
+    monitor.cbSize = sizeof(monitor);
+    if (!GetClientRect(hwnd, &client) || !GetWindowRect(hwnd, &window)
+        || !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor)
+        || client.right <= 0 || client.bottom <= 0) {
+        return;
     }
-    return TRUE;
+
+    const RECT &work = monitor.rcWork;
+    const int workWidth = work.right - work.left;
+    const int workHeight = work.bottom - work.top;
+    const int frameWidth = (window.right - window.left) - client.right;
+    const int frameHeight = (window.bottom - window.top) - client.bottom;
+
+    const double scaleX = (workWidth * kInitialWindowFill - frameWidth) / client.right;
+    const double scaleY = (workHeight * kInitialWindowFill - frameHeight) / client.bottom;
+    const double scale = scaleX < scaleY ? scaleX : scaleY;
+    if (scale <= 0) return;
+
+    const int width = static_cast<int>(client.right * scale + 0.5) + frameWidth;
+    const int height = static_cast<int>(client.bottom * scale + 0.5) + frameHeight;
+
+    // The window belongs to a GStreamer thread, so do not wait for it.
+    SetWindowPos(hwnd, nullptr,
+                 work.left + (workWidth - width) / 2,
+                 work.top + (workHeight - height) / 2,
+                 width, height,
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
 }
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
@@ -428,30 +472,52 @@ void MainWindow::onAirplayStarted() {
 
     qInfo("AirPlay server started.");
 
-    // Only explicitly selected Direct3D sinks are known to support Alt+Enter.
-    // Leave automatically selected GStreamer sink windows unchanged.
-    if (!m_rendererCombo ||
-        m_rendererCombo->currentData().toString() == "auto") {
-        return;
-    }
+    // Only explicitly selected Direct3D sinks are known to support Alt+Enter,
+    // so leave the title of automatically selected sink windows unchanged.
+    const bool renameWindow = m_rendererCombo
+        && m_rendererCombo->currentData().toString() != "auto";
 
-    // Rename the video window when it pops up.
+    // Watch for the video window. Each new window is resized once, after its size
+    // has settled, so that later resizing by the user is respected.
     QTimer *monitorTimer = new QTimer(this);
-    connect(monitorTimer, &QTimer::timeout, this, [this, monitorTimer]() {
+    connect(monitorTimer, &QTimer::timeout, this,
+            [this, monitorTimer, renameWindow, current = HWND(nullptr),
+             lastSize = SIZE{0, 0}, fitted = false]() mutable {
         if (!m_running) {
             monitorTimer->stop();
             monitorTimer->deleteLater();
             return;
         }
 
-        RenameData info;
-        info.pid = GetCurrentProcessId();
-        info.newTitle = "AirPlay Video Stream (ALT+ENTER for Fullscreen)"; 
+        VideoWindowSearch search;
+        search.pid = GetCurrentProcessId();
+        EnumWindows(findVideoWindowProc, reinterpret_cast<LPARAM>(&search));
 
-        EnumWindows(EnumWindowsProcRename, reinterpret_cast<LPARAM>(&info));
+        if (search.hwnd != current) {
+            current = search.hwnd;
+            lastSize = SIZE{0, 0};
+            fitted = false;
+        }
+        if (!current) return;
+
+        if (renameWindow && search.hasDefaultTitle) {
+            qInfo("Found renderer window; updating its title.");
+            SetWindowTextW(current, kVideoWindowTitle);
+        }
+
+        if (fitted) return;
+        RECT client = {};
+        if (!GetClientRect(current, &client)) return;
+        if (client.right > 0 && client.right == lastSize.cx
+            && client.bottom == lastSize.cy) {
+            qInfo("Fitting the video window to the screen (was %ldx%ld).",
+                  client.right, client.bottom);
+            fitVideoWindowToScreen(current);
+            fitted = true;
+        }
+        lastSize = SIZE{client.right, client.bottom};
     });
-    monitorTimer->start(5000);
-
+    monitorTimer->start(250);
 }
 
 void MainWindow::onAirplayStopped() {
