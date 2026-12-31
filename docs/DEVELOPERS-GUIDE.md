@@ -85,3 +85,13 @@ the active MSYS2 UCRT64 or CLANGARM64 environment. ABI filename changes such as
 
 The final self-test runs with system GStreamer paths disabled. A missing plugin
 or non-system DLL makes both local packaging and CI fail.
+
+## Releasing an update
+
+Change the version in `VERSION` (for example `2.2.0` to `2.2.1`) and push to the
+default branch. GitHub Actions builds both architectures and publishes a release.
+Installed copies check for new releases at startup and every six hours, and offer
+to install them. Pushes that leave `VERSION` unchanged do not publish anything.
+
+The repository that the app updates from is `UPDATE_REPOSITORY` in
+`CMakeLists.txt`.

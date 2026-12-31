@@ -129,3 +129,50 @@ jobs:
           name: uxplay-windows-${{ matrix.architecture }}-signed
           path: out/${{ matrix.architecture }}/signed/*
           if-no-files-found: error
+
+  # Changing VERSION on the default branch publishes a release, which installed
+  # copies then offer as an update. Other pushes only build.
+  release:
+    name: publish release
+    needs: build
+    if: >-
+      github.event_name != 'pull_request' &&
+      github.repository != 'leapbtw/uxplay-windows' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: check out repository
+        uses: actions/checkout@v5
+
+      - name: check whether this version is already released
+        id: version
+        run: |
+          version="$(head -n 1 VERSION | tr -d '[:space:]')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" > /dev/null 2>&1; then
+            echo "v$version is already released; nothing to publish."
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: download artifacts
+        if: steps.version.outputs.publish == 'true'
+        uses: actions/download-artifact@v5
+        with:
+          pattern: uxplay-windows-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: publish
+        if: steps.version.outputs.publish == 'true'
+        run: |
+          gh release create "v${{ steps.version.outputs.version }}" \
+            --target "$GITHUB_SHA" \
+            --title "uxplay-windows ${{ steps.version.outputs.version }}" \
+            --notes "$(git log -1 --format=%B)" \
+            artifacts/*.msi artifacts/*.zip

@@ -2,6 +2,7 @@
 #include "airplayworker.h"
 #include "logviewer.h"
 #include "mdns_responder.hpp"
+#include "updater.h"
 #include <windows.h>
 #include <winsvc.h>
 #include <io.h>
@@ -15,6 +16,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFrame>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QMenu>
 #include <QMessageBox>
@@ -104,6 +107,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     ensureSettingsFileExists();
     setupTray();
     setupUI();
+    setupUpdater();
 
     // Bonjour improves device discovery, but the server can also run without it.
     if (ensureBonjourServiceInstalled()) {
@@ -199,13 +203,30 @@ QStringList MainWindow::getArgumentsFromFile() {
 }
 
 void MainWindow::setupUI() {
-    setWindowTitle("uxplay-windows");
+    setWindowTitle("uxplay-windows " + Updater::currentVersion());
     setWindowIcon(QApplication::windowIcon());
     setFixedSize(320, 310);
 
     auto *central = new QWidget(this);
     setCentralWidget(central);
     auto *layout = new QVBoxLayout(central);
+
+    // Hidden until an update is available
+    m_updateBanner = new QFrame(this);
+    m_updateBanner->setObjectName("updateBanner");
+    m_updateBanner->setStyleSheet(
+        "#updateBanner { background: #0067c0; border-radius: 6px; }"
+        "#updateBanner QLabel { color: white; }"
+    );
+    auto *bannerLayout = new QHBoxLayout(m_updateBanner);
+    m_updateLabel = new QLabel(m_updateBanner);
+    m_updateLabel->setWordWrap(true);
+    m_updateBtn = new QPushButton("Update now", m_updateBanner);
+    connect(m_updateBtn, &QPushButton::clicked, this, &MainWindow::installUpdate);
+    bannerLayout->addWidget(m_updateLabel, 1);
+    bannerLayout->addWidget(m_updateBtn);
+    m_updateBanner->hide();
+    layout->addWidget(m_updateBanner);
 
     m_statusLabel = new QLabel("Initializing...", this);
     m_statusLabel->setAlignment(Qt::AlignCenter);
@@ -315,6 +336,9 @@ void MainWindow::setupTray() {
 
     m_trayMenu = new QMenu(this);
     m_trayMenu->addAction("Open current log", this, &MainWindow::openCurrentLog);
+    m_trayMenu->addAction("Check for updates", this, [this]() {
+        m_updater->check(true);
+    });
     m_trayMenu->addAction("Quit", this, &MainWindow::quit);
     m_trayMenu->addAction("Restart", this, &MainWindow::restartApplication);
 
@@ -322,6 +346,74 @@ void MainWindow::setupTray() {
     
     connect(m_tray, &QSystemTrayIcon::activated, this, &MainWindow::onTrayActivated);
     m_tray->show();
+}
+
+void MainWindow::setupUpdater() {
+    m_updater = new Updater(this);
+
+    connect(m_updater, &Updater::updateAvailable, this, [this](const QString &version) {
+        m_updateLabel->setText("Version " + version + " is available");
+        m_updateBtn->setText("Update now");
+        m_updateBtn->setEnabled(true);
+        if (m_updateBanner->isHidden()) {
+            m_updateBanner->show();
+            setFixedSize(320, 370);
+        }
+
+        // Automatic checks repeat, so notify only once per version.
+        if (m_notifiedVersion != version) {
+            m_notifiedVersion = version;
+            m_tray->showMessage(
+                "uxplay-windows",
+                "Version " + version + " is available. Open uxplay-windows to update.",
+                QSystemTrayIcon::Information, 5000);
+        }
+    });
+    connect(m_updater, &Updater::upToDate, this, [this]() {
+        m_tray->showMessage(
+            "uxplay-windows",
+            "You have the latest version (" + Updater::currentVersion() + ").",
+            QSystemTrayIcon::Information, 3000);
+    });
+    connect(m_updater, &Updater::checkFailed, this, [this](const QString &message) {
+        m_tray->showMessage("Unable to check for updates", message,
+                            QSystemTrayIcon::Warning, 3000);
+    });
+    connect(m_updater, &Updater::downloadProgress, this, [this](int percent) {
+        m_updateBtn->setText(QString("%1%").arg(percent));
+    });
+    connect(m_updater, &Updater::downloadFailed, this, [this](const QString &message) {
+        m_updateLabel->setText("Version " + m_updater->available().version
+                               + " is available");
+        m_updateBtn->setText("Try again");
+        m_updateBtn->setEnabled(true);
+        QMessageBox::warning(this, "Update failed", message);
+    });
+    connect(m_updater, &Updater::readyToInstall, this, [this](const QString &path) {
+        m_updateLabel->setText("Installing...");
+        qApp->setProperty("updateInstallerPath", path);
+
+        // main() starts the installer once the app has released its files.
+        m_quitting = true;
+        stopServer();
+        QTimer::singleShot(0, qApp, []() {
+            QCoreApplication::exit(MainWindow::UpdateExitCode);
+        });
+    });
+
+    m_updater->startAutomaticChecks();
+}
+
+void MainWindow::installUpdate() {
+    if (!Updater::isInstalledCopy() || !m_updater->available().isInstallable()) {
+        QDesktopServices::openUrl(m_updater->available().pageUrl);
+        return;
+    }
+
+    m_updateLabel->setText("Downloading update...");
+    m_updateBtn->setText("0%");
+    m_updateBtn->setEnabled(false);
+    m_updater->download();
 }
 
 void MainWindow::onTrayActivated(QSystemTrayIcon::ActivationReason reason) {

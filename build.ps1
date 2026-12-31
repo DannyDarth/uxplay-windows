@@ -576,10 +576,17 @@ function Build-Artifacts {
         if (Test-Path -LiteralPath $wixPdb) {
             Remove-Item -LiteralPath $wixPdb -Force
         }
+        $appVersion = (
+            Get-Content -LiteralPath (Join-Path $projectRoot "VERSION") -TotalCount 1
+        ).Trim()
+        if ($appVersion -notmatch '^\d+\.\d+\.\d+$') {
+            throw "VERSION must look like 1.2.3 (found '$appVersion')."
+        }
         Invoke-Native `
             -FilePath $dotnet `
             -Arguments @(
                 "wix", "build",
+                "-d", "AppVersion=$appVersion",
                 "-acceptEula", "wix7",
                 (Join-Path $projectRoot "product.wxs"),
                 "-arch", $architectureConfig.WixArchitecture,

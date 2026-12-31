@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 #include "sessionlog.h"
+#include "updater.h"
 #include <QApplication>
 #include <QDir>
 #include <QElapsedTimer>
@@ -333,6 +334,24 @@ int main(int argc, char *argv[]) {
 #ifdef _WIN32
         window.clear();
 #endif
+    }
+
+    if (exitCode == MainWindow::UpdateExitCode) {
+#ifdef _WIN32
+        singleInstanceServer.close();
+        CloseHandle(singleInstanceMutex);
+        singleInstanceMutex = nullptr;
+#endif
+        if (!Updater::launchInstaller(
+                app.property("updateInstallerPath").toString())) {
+            QMessageBox::critical(
+                nullptr,
+                "uxplay-windows",
+                "Unable to start the update installer."
+            );
+            return 1;
+        }
+        return 0;
     }
 
     if (exitCode == MainWindow::RestartExitCode) {

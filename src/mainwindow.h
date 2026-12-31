@@ -16,12 +16,15 @@ class QMenu;
 class QAction;
 class AirPlayWorker;
 class LogViewer;
+class QFrame;
+class Updater;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
 
 public:
     static constexpr int RestartExitCode = 100;
+    static constexpr int UpdateExitCode = 101;
 
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;
@@ -50,6 +53,8 @@ private:
     void stopServer();
     void setupTray();
     void setupUI();
+    void setupUpdater();
+    void installUpdate();
     void updateStatus();
     void startBluetoothBeacon(const QString &path);
     void stopBluetoothBeacon();
@@ -84,6 +89,12 @@ private:
     QPushButton *m_listargsBtn = nullptr;
     QPushButton *m_licenseBtn = nullptr;
     QLabel *m_statusLabel = nullptr;
+
+    Updater *m_updater = nullptr;
+    QFrame *m_updateBanner = nullptr;
+    QLabel *m_updateLabel = nullptr;
+    QPushButton *m_updateBtn = nullptr;
+    QString m_notifiedVersion;
 
     QPointer<AirPlayWorker> m_worker;
     QPointer<LogViewer> m_logViewer;

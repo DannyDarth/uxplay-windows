@@ -38,6 +38,7 @@ $requiredFiles = @(
     "dnssd.dll",
     "mDNSResponder.exe",
     "platforms\qwindows.dll",
+    "tls\qschannelbackend.dll",
     "lib\gstreamer-1.0",
     "libexec\gstreamer-1.0\gst-plugin-scanner.exe",
     "resources\gstreamer-features.txt",
