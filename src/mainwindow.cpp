@@ -95,12 +95,19 @@ static void fitVideoWindowToScreen(HWND hwnd) {
     const int width = static_cast<int>(client.right * scale + 0.5) + frameWidth;
     const int height = static_cast<int>(client.bottom * scale + 0.5) + frameHeight;
 
+    qInfo("Resizing the video window: usable screen %dx%d, new outer size %dx%d.",
+          workWidth, workHeight, width, height);
+
     // The window belongs to a GStreamer thread, so do not wait for it.
-    SetWindowPos(hwnd, nullptr,
+    const BOOL accepted = SetWindowPos(hwnd, nullptr,
                  work.left + (workWidth - width) / 2,
                  work.top + (workHeight - height) / 2,
                  width, height,
                  SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    if (!accepted) {
+        qWarning("Unable to resize the video window (Windows error %lu).",
+                 GetLastError());
+    }
 }
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
@@ -574,7 +581,7 @@ void MainWindow::onAirplayStarted() {
     QTimer *monitorTimer = new QTimer(this);
     connect(monitorTimer, &QTimer::timeout, this,
             [this, monitorTimer, renameWindow, current = HWND(nullptr),
-             lastSize = SIZE{0, 0}, fitted = false]() mutable {
+             lastSize = SIZE{0, 0}, fitted = false, reported = false]() mutable {
         if (!m_running) {
             monitorTimer->stop();
             monitorTimer->deleteLater();
@@ -589,6 +596,7 @@ void MainWindow::onAirplayStarted() {
             current = search.hwnd;
             lastSize = SIZE{0, 0};
             fitted = false;
+            reported = false;
         }
         if (!current) return;
 
@@ -597,11 +605,16 @@ void MainWindow::onAirplayStarted() {
             SetWindowTextW(current, kVideoWindowTitle);
         }
 
-        if (fitted) return;
+        if (fitted && reported) return;
         RECT client = {};
         if (!GetClientRect(current, &client)) return;
         if (client.right > 0 && client.right == lastSize.cx
             && client.bottom == lastSize.cy) {
+            if (fitted) {
+                qInfo("The video window is now %ldx%ld.", client.right, client.bottom);
+                reported = true;
+                return;
+            }
             qInfo("Fitting the video window to the screen (was %ldx%ld).",
                   client.right, client.bottom);
             fitVideoWindowToScreen(current);
