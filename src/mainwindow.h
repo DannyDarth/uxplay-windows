@@ -60,6 +60,7 @@ private:
     void stopBluetoothBeacon();
     void forwardBluetoothOutput(bool finished = false);
     void applyRendererAndFullscreenArgs(QStringList &args);
+    void applyAudioArgs(QStringList &args);
 
     QProcess *m_beacon = nullptr;
     QByteArray m_beaconOutput;
@@ -79,6 +80,7 @@ private:
 
     QCheckBox *m_bleCheckbox = nullptr;
     QCheckBox *m_fullscreenCheckbox = nullptr;
+    QCheckBox *m_lowLatencyCheckbox = nullptr;
     QComboBox *m_rendererCombo = nullptr;
     QSystemTrayIcon *m_tray = nullptr;
     QMenu *m_trayMenu = nullptr;

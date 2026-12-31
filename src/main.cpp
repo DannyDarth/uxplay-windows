@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "mediasinks.h"
 #include "sessionlog.h"
 #include "updater.h"
 #include <QApplication>
@@ -150,6 +151,21 @@ static int runRuntimeSelfTest(const QString &appPath) {
             } else {
                 gst_object_unref(feature);
             }
+        }
+    }
+
+    for (const char *sink : {kLowLatencyAudioSink, kFullscreenD3D12Sink}) {
+        GError *error = nullptr;
+        GstElement *element = gst_parse_bin_from_description(sink, FALSE, &error);
+        if (error || !element) {
+            fprintf(stderr, "SELF-TEST ERROR: invalid output \"%s\": %s\n",
+                    sink, error ? error->message : "unknown error");
+            passed = false;
+        }
+        g_clear_error(&error);
+        if (element) {
+            gst_object_ref_sink(element);
+            gst_object_unref(element);
         }
     }
 

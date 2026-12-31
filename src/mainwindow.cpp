@@ -2,9 +2,11 @@
 #include "airplayworker.h"
 #include "logviewer.h"
 #include "mdns_responder.hpp"
+#include "mediasinks.h"
 #include "updater.h"
 #include <windows.h>
 #include <dwmapi.h>
+#include <mmsystem.h>
 #include <winsvc.h>
 #include <io.h>
 
@@ -67,10 +69,11 @@ static BOOL CALLBACK findVideoWindowProc(HWND hwnd, LPARAM lParam) {
 }
 
 // Enlarge (or shrink) the video window to fit its monitor, and center it.
-static void fitVideoWindowToScreen(HWND hwnd) {
+// Returns false when the window is not in a state to be resized.
+static bool fitVideoWindowToScreen(HWND hwnd) {
     // Leave fullscreen, maximized and minimized windows alone.
     const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-    if ((style & WS_CAPTION) != WS_CAPTION || IsZoomed(hwnd) || IsIconic(hwnd)) return;
+    if ((style & WS_CAPTION) != WS_CAPTION || IsZoomed(hwnd) || IsIconic(hwnd)) return false;
 
     RECT client = {};
     RECT window = {};
@@ -79,7 +82,7 @@ static void fitVideoWindowToScreen(HWND hwnd) {
     if (!GetClientRect(hwnd, &client) || !GetWindowRect(hwnd, &window)
         || !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor)
         || client.right <= 0 || client.bottom <= 0) {
-        return;
+        return false;
     }
 
     const RECT &work = monitor.rcWork;
@@ -105,7 +108,7 @@ static void fitVideoWindowToScreen(HWND hwnd) {
     const double scaleY = (workHeight * kInitialWindowFill + hiddenHeight - frameHeight)
         / client.bottom;
     const double scale = scaleX < scaleY ? scaleX : scaleY;
-    if (scale <= 0) return;
+    if (scale <= 0) return false;
 
     const int width = static_cast<int>(client.right * scale + 0.5) + frameWidth;
     const int height = static_cast<int>(client.bottom * scale + 0.5) + frameHeight;
@@ -123,6 +126,7 @@ static void fitVideoWindowToScreen(HWND hwnd) {
         qWarning("Unable to resize the video window (Windows error %lu).",
                  GetLastError());
     }
+    return true;
 }
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
@@ -227,7 +231,7 @@ QStringList MainWindow::getArgumentsFromFile() {
 void MainWindow::setupUI() {
     setWindowTitle("uxplay-windows " + Updater::currentVersion());
     setWindowIcon(QApplication::windowIcon());
-    setFixedSize(320, 310);
+    setFixedSize(320, 340);
 
     auto *central = new QWidget(this);
     setCentralWidget(central);
@@ -268,13 +272,24 @@ void MainWindow::setupUI() {
     layout->addWidget(m_autostartCheckbox);
 
     // Force Fullscreen Checkbox
-    m_fullscreenCheckbox = new QCheckBox("Force Fullscreen (must select renderer)", this);
+    m_fullscreenCheckbox = new QCheckBox("Open in fullscreen (Alt+Enter to exit)", this);
     m_fullscreenCheckbox->setChecked(
-        settings.value("force_fs_enabled", false).toBool()
+        settings.value("open_fullscreen", true).toBool()
     );
     connect(m_fullscreenCheckbox, &QCheckBox::toggled, this,
             &MainWindow::toggleForceFullscreen);
     layout->addWidget(m_fullscreenCheckbox);
+
+    m_lowLatencyCheckbox = new QCheckBox("Reduce sound delay", this);
+    m_lowLatencyCheckbox->setChecked(
+        settings.value("low_latency_audio", true).toBool()
+    );
+    connect(m_lowLatencyCheckbox, &QCheckBox::toggled, this, [this](bool checked) {
+        QSettings().setValue("low_latency_audio", checked);
+        m_tray->showMessage("uxplay-windows", "Please restart the uxplay-windows to apply changes.\n(Right-click the Tray Icon)",
+                            QSystemTrayIcon::Information, 3000);
+    });
+    layout->addWidget(m_lowLatencyCheckbox);
 
     // Renderer dropdown
     m_rendererCombo = new QComboBox(this);
@@ -379,7 +394,7 @@ void MainWindow::setupUpdater() {
         m_updateBtn->setEnabled(true);
         if (m_updateBanner->isHidden()) {
             m_updateBanner->show();
-            setFixedSize(320, 370);
+            setFixedSize(320, 400);
         }
 
         // Automatic checks repeat, so notify only once per version.
@@ -459,11 +474,11 @@ void MainWindow::toggleBle(bool checked) {
 
 void MainWindow::toggleForceFullscreen(bool checked) {
     QSettings settings;
-    if (settings.value("force_fs_enabled").toBool() == checked) {
+    if (settings.value("open_fullscreen", true).toBool() == checked) {
         return;
     }
 
-    settings.setValue("force_fs_enabled", checked);
+    settings.setValue("open_fullscreen", checked);
     m_tray->showMessage("uxplay-windows", "Please restart the uxplay-windows to apply changes.\n(Right-click the Tray Icon)", 
                         QSystemTrayIcon::Information, 3000);
 }
@@ -488,9 +503,8 @@ void MainWindow::applyRendererAndFullscreenArgs(QStringList &args) {
         if (idx < 0) break;
         args.removeAt(idx);
     }
-    if (m_fullscreenCheckbox && m_fullscreenCheckbox->isChecked()) {
-        args << "-fs";
-    }
+    const bool fullscreen =
+        m_fullscreenCheckbox && m_fullscreenCheckbox->isChecked();
 
     QString mode = "auto";
     if (m_rendererCombo) {
@@ -498,7 +512,13 @@ void MainWindow::applyRendererAndFullscreenArgs(QStringList &args) {
     }
 
     if (mode == "auto") {
-        return;
+        // Fullscreen needs a Direct3D sink. Respect one chosen in the file.
+        if (!fullscreen) return;
+        if (args.contains("-vs")) {
+            args << "-fs";
+            return;
+        }
+        mode = "d3d12";
     }
 
     // An explicitly selected GUI renderer overrides any -vs option from the
@@ -516,10 +536,24 @@ void MainWindow::applyRendererAndFullscreenArgs(QStringList &args) {
 
     if (mode == "d3d11") {
         args << "-vs" << "d3d11videosink";
+        if (fullscreen) args << "-fs";
     } else if (mode == "d3d12") {
-        args << "-vs" << "d3d12videosink";
+        args << "-vs" << (fullscreen ? kFullscreenD3D12Sink : "d3d12videosink");
     } else if (mode == "audio-only") {
         args << "-vs" << "0";
+    }
+}
+
+void MainWindow::applyAudioArgs(QStringList &args) {
+    if (!m_lowLatencyCheckbox || !m_lowLatencyCheckbox->isChecked()) return;
+
+    // Options in the arguments file take precedence.
+    if (!args.contains("-vsync")) {
+        args << "-vsync" << "no";
+    }
+    // Unlike the default sink, wasapisink fails when there is no audio device.
+    if (!args.contains("-as") && !args.contains("-a") && waveOutGetNumDevs() > 0) {
+        args << "-as" << kLowLatencyAudioSink;
     }
 }
 
@@ -540,6 +574,8 @@ void MainWindow::startServer() {
     }
 
     applyRendererAndFullscreenArgs(args);
+    applyAudioArgs(args);
+    qInfo().noquote() << "[arguments] Using:" << args.join(' ');
 
     // Only add -ble and start beacon if checkbox is checked
     if (!m_bleCheckbox) return;
@@ -630,10 +666,12 @@ void MainWindow::onAirplayStarted() {
                 reported = true;
                 return;
             }
-            qInfo("Fitting the video window to the screen (was %ldx%ld).",
-                  client.right, client.bottom);
-            fitVideoWindowToScreen(current);
-            fitted = true;
+            // A fullscreen window is fitted once it returns to being a window.
+            fitted = fitVideoWindowToScreen(current);
+            if (fitted) {
+                qInfo("Fitted the video window to the screen (was %ldx%ld).",
+                      client.right, client.bottom);
+            }
         }
         lastSize = SIZE{client.right, client.bottom};
     });

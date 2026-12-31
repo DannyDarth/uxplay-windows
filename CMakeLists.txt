@@ -34,6 +34,7 @@ target_link_libraries(uxplay-windows PRIVATE
     Qt6::Widgets
     uxplay
     dwmapi
+    winmm
 )
 
 target_compile_definitions(uxplay-windows PRIVATE
